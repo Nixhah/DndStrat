@@ -229,17 +229,16 @@ function addCombatant(cfg, count = 1) {
 }
 
 function autoPlace(c) {
-  const m = state.map;
+  const m = state.map, s = sizeCells(c);
   const band = c.type === "pc" ? [0, Math.floor(m.w * 0.35)] : [Math.ceil(m.w * 0.65), m.w - 1];
-  const occupied = new Set(state.combatants.filter(x => x.pos).map(x => `${x.pos.x},${x.pos.y}`));
-  const wall = new Set(m.walls);
-  for (let x = band[0]; x <= band[1]; x++) {
-    for (let y = 0; y < m.h; y++) {
-      const k = `${x},${y}`;
-      if (!occupied.has(k) && !wall.has(k)) { c.pos = { x, y }; return; }
-    }
-  }
-  c.pos = { x: band[0], y: 0 };
+  for (let x = band[0]; x <= Math.min(band[1], m.w - s); x++)
+    for (let y = 0; y <= m.h - s; y++)
+      if (footprintFits({ x, y }, c.size, c)) { c.pos = { x, y }; return; }
+  // fallback: scan the whole board for any spot the footprint fits
+  for (let x = 0; x <= m.w - s; x++)
+    for (let y = 0; y <= m.h - s; y++)
+      if (footprintFits({ x, y }, c.size, c)) { c.pos = { x, y }; return; }
+  c.pos = { x: clamp(band[0], 0, m.w - s), y: 0 };
 }
 
 // amount > 0 = damage, < 0 = heal. `type` (optional) triggers resist/immune/vuln.
@@ -421,63 +420,101 @@ function analysis() {
 }
 
 /* ============================ battlemap geometry ============================ */
-function cellDistance(a, b) { return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) * 5; } // 5e default
+// Accurate 5e grid distance (feet): orthogonals cost 5; along any path diagonals cost
+// 5,10,5,10,… (every 2nd counts as 10). Closed form = (max + floor(min/2)) * 5.
+function cellDistance(a, b) {
+  const dx = Math.abs(a.x - b.x), dy = Math.abs(a.y - b.y);
+  return (Math.max(dx, dy) + Math.floor(Math.min(dx, dy) / 2)) * 5;
+}
 function isWall(x, y) { return state.map.walls.includes(`${x},${y}`); }
 function isDifficult(x, y) { return state.map.difficult.includes(`${x},${y}`); }
 const inBounds = (x, y) => x >= 0 && y >= 0 && x < state.map.w && y < state.map.h;
 
-// Dijkstra movement cost from origin: entering a difficult cell costs 2, else 1; walls block.
-// Returns Map "x,y" -> movement points spent (in cells). Explores up to `budget` cells.
-function movementCosts(origin, budget) {
-  const dist = new Map();
-  const key = (x, y) => `${x},${y}`;
-  dist.set(key(origin.x, origin.y), 0);
-  // simple uniform-cost search (costs are 1 or 2)
-  const pq = [{ x: origin.x, y: origin.y, c: 0 }];
+// Dijkstra over the grid in FEET using the accurate 5e diagonal rule: a path's diagonals
+// cost 5,10,5,10,… so cost is tracked per (cell, diagonal-parity) to keep the alternation
+// exact. Difficult terrain doubles a step; walls & occupied cells block. Predecessors are
+// recorded so a clean least-cost route can be reconstructed (straight in the open).
+// Returns { cost: Map "x,y"->ft (min over parity), prev: Map state->state, par: Map "x,y"->parity }.
+// ----- creature footprints (Large+ occupy an N×N block anchored at pos = top-left) -----
+const sizeCells = c => Math.min(c && c.size || 1, 4);
+function footprintOf(pos, size) {
+  const s = Math.min(size || 1, 4), cells = [];
+  for (let dx = 0; dx < s; dx++) for (let dy = 0; dy < s; dy++) cells.push({ x: pos.x + dx, y: pos.y + dy });
+  return cells;
+}
+// is `cell` inside creature c's footprint (optionally at an alternate anchor `pos`)?
+function occupies(c, cell, pos) {
+  const p = pos || c.pos; if (!p) return false;
+  const s = sizeCells(c);
+  return cell.x >= p.x && cell.x < p.x + s && cell.y >= p.y && cell.y < p.y + s;
+}
+// can a size-N creature stand with its top-left at `pos` (in bounds, no walls, no other tokens)?
+function footprintFits(pos, size, mover) {
+  const s = Math.min(size || 1, 4);
+  for (let dx = 0; dx < s; dx++) for (let dy = 0; dy < s; dy++) {
+    const x = pos.x + dx, y = pos.y + dy;
+    if (!inBounds(x, y) || isWall(x, y)) return false;
+    if (state.combatants.some(o => o.hp > 0 && o !== mover && o.pos && occupies(o, { x, y }))) return false;
+  }
+  return true;
+}
+const footprintDifficult = (pos, size) => footprintOf(pos, size).some(c => isDifficult(c.x, c.y));
+
+function movementField(origin, budgetFt, mover) {
+  const size = mover ? sizeCells(mover) : 1;
+  const sk = (x, y, p) => `${x},${y},${p}`;
+  const scost = new Map(), prev = new Map(), cell = new Map(), cpar = new Map();
+  const relaxCell = (x, y, c, p) => { const k = `${x},${y}`; if (c < (cell.get(k) ?? Infinity)) { cell.set(k, c); cpar.set(k, p); } };
+  scost.set(sk(origin.x, origin.y, 0), 0); relaxCell(origin.x, origin.y, 0, 0);
+  const pq = [{ x: origin.x, y: origin.y, p: 0, c: 0 }];
   while (pq.length) {
     pq.sort((a, b) => a.c - b.c);
     const cur = pq.shift();
-    if (cur.c > (dist.get(key(cur.x, cur.y)) ?? Infinity)) continue;
+    if (cur.c > (scost.get(sk(cur.x, cur.y, cur.p)) ?? Infinity)) continue;
     for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
       if (!dx && !dy) continue;
       const nx = cur.x + dx, ny = cur.y + dy;
-      if (!inBounds(nx, ny) || isWall(nx, ny)) continue;
-      const occupied = state.combatants.some(c => c.hp > 0 && c.pos && c.pos.x === nx && c.pos.y === ny && !(nx === origin.x && ny === origin.y));
-      if (occupied) continue;
-      const step = isDifficult(nx, ny) ? 2 : 1;
+      if (!footprintFits({ x: nx, y: ny }, size, mover)) continue;   // whole footprint must fit
+      const diag = dx && dy;
+      let step = diag ? (cur.p === 0 ? 5 : 10) : 5;   // 5e alternating diagonals
+      if (footprintDifficult({ x: nx, y: ny }, size)) step *= 2;
       const nc = cur.c + step;
-      if (nc > budget) continue;
-      if (nc < (dist.get(key(nx, ny)) ?? Infinity)) { dist.set(key(nx, ny), nc); pq.push({ x: nx, y: ny, c: nc }); }
+      if (nc > budgetFt) continue;
+      const np = diag ? (cur.p ^ 1) : cur.p;
+      if (nc < (scost.get(sk(nx, ny, np)) ?? Infinity)) {
+        scost.set(sk(nx, ny, np), nc);
+        prev.set(sk(nx, ny, np), sk(cur.x, cur.y, cur.p));
+        relaxCell(nx, ny, nc, np);
+        pq.push({ x: nx, y: ny, p: np, c: nc });
+      }
     }
   }
-  return dist;
+  return { cost: cell, prev, par: cpar };
 }
-// Terrain-aware path cost in feet from a to b (Infinity if unreachable, e.g. walled off).
-function pathCostFt(a, b) {
-  const cap = state.map.w + state.map.h; // generous cell budget
-  const d = movementCosts(a, cap);
-  const c = d.get(`${b.x},${b.y}`);
-  return c == null ? Infinity : c * 5;
+const BIG_BUDGET = () => state.map.w * state.map.h * 10 + 100;
+
+// cell -> feet map (min cost to reach) within budgetFt — for the reach overlay & lookups
+function movementCosts(origin, budgetFt, mover) { return movementField(origin, budgetFt, mover).cost; }
+
+// terrain-aware path cost in feet from a to b (Infinity if unreachable, e.g. walled off)
+function pathCostFt(a, b, mover) {
+  const c = movementField(a, BIG_BUDGET(), mover).cost.get(`${b.x},${b.y}`);
+  return c == null ? Infinity : c;
 }
 
-// Least-cost route (list of cells incl. both ends) around walls & through difficult
-// terrain, or null if b is unreachable from a. Reconstructed by gradient descent.
-function movementPath(a, b) {
-  const cap = state.map.w + state.map.h;
-  const dist = movementCosts(a, cap);
-  const key = (x, y) => `${x},${y}`;
-  if (!dist.has(key(b.x, b.y))) return null;
-  const path = [{ x: b.x, y: b.y }];
-  let cur = { x: b.x, y: b.y }, guard = 0;
-  while (!(cur.x === a.x && cur.y === a.y) && guard++ < 2000) {
-    let best = null, bestCost = dist.get(key(cur.x, cur.y));
-    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
-      if (!dx && !dy) continue;
-      const nx = cur.x + dx, ny = cur.y + dy, d = dist.get(key(nx, ny));
-      if (d != null && d < bestCost) { bestCost = d; best = { x: nx, y: ny }; }
-    }
-    if (!best) break;
-    path.push(best); cur = best;
+// least-cost route (cells incl. both ends) from Dijkstra predecessors; null if unreachable.
+// Straight in the open (diagonals are cost-efficient); only bends around walls/difficult terrain.
+function movementPath(a, b, mover) {
+  const f = movementField(a, BIG_BUDGET(), mover);
+  const bk = `${b.x},${b.y}`;
+  if (!f.cost.has(bk)) return null;
+  const path = [];
+  let key = `${b.x},${b.y},${f.par.get(bk)}`, guard = 0;
+  while (key && guard++ < 5000) {
+    const [x, y] = key.split(",").map(Number);
+    path.push({ x, y });
+    if (x === a.x && y === a.y) break;
+    key = f.prev.get(key);
   }
   return path.reverse();
 }
@@ -515,13 +552,13 @@ function aoeCells(shape, sizeFt, origin, aim) {
   const out = [];
   const R = sizeFt / 5;                 // radius/length in cells
   const push = (x, y) => { if (inBounds(x, y)) out.push({ x, y }); };
-  const ctrFt = (a, b) => 5 * Math.hypot(a.x - b.x, a.y - b.y); // center-to-center feet
-  // 5e: a location is only in the area if an unblocked straight line reaches it
-  // from the point of origin (circle/cube center, cone apex). Lines break on walls below.
+  // 5e: a location is only in the area if an unblocked straight line reaches it from the
+  // point of origin (circle/cube center, cone apex). Radius uses the accurate 5e grid
+  // distance (cellDistance). Lines break on walls below.
   if (shape === "circle") {
     for (let x = aim.x - R - 1; x <= aim.x + R + 1; x++)
       for (let y = aim.y - R - 1; y <= aim.y + R + 1; y++)
-        if (inBounds(x, y) && ctrFt(aim, { x, y }) <= sizeFt + 0.01 && !isWall(x, y) && hasLineOfSight(aim, { x, y })) push(x, y);
+        if (inBounds(x, y) && cellDistance(aim, { x, y }) <= sizeFt && !isWall(x, y) && hasLineOfSight(aim, { x, y })) push(x, y);
   } else if (shape === "cube") {
     const half = R / 2;
     for (let x = Math.ceil(aim.x - half); x <= Math.floor(aim.x + half); x++)
@@ -545,7 +582,7 @@ function aoeCells(shape, sizeFt, origin, aim) {
         if (!inBounds(x, y) || isWall(x, y)) continue;
         const vx = x - origin.x, vy = y - origin.y;
         const d = Math.hypot(vx, vy);
-        if (d === 0 || d * 5 > sizeFt + 0.01) continue;
+        if (d === 0 || cellDistance(origin, { x, y }) > sizeFt) continue;   // accurate 5e reach
         if ((vx * ux + vy * uy) / d >= cosHalf && hasLineOfSight(origin, { x, y })) push(x, y);
       }
   }
@@ -553,7 +590,7 @@ function aoeCells(shape, sizeFt, origin, aim) {
 }
 function creaturesInArea(cells) {
   const set = new Set(cells.map(c => `${c.x},${c.y}`));
-  return state.combatants.filter(c => c.hp > 0 && c.pos && set.has(`${c.pos.x},${c.pos.y}`));
+  return state.combatants.filter(c => c.hp > 0 && c.pos && footprintOf(c.pos, c.size).some(fc => set.has(`${fc.x},${fc.y}`)));
 }
 
 /* ============================ rendering: roster ============================ */
@@ -817,7 +854,7 @@ function cellFromEvent(e) {
   return { x, y };
 }
 function tokenAt(cell) {
-  return state.combatants.find(c => c.pos && c.pos.x === cell.x && c.pos.y === cell.y);
+  return state.combatants.find(c => c.pos && occupies(c, cell));   // footprint-aware (Large+ span N×N)
 }
 const mapMode = () => (document.querySelector('input[name="mapmode"]:checked') || {}).value || "move";
 
@@ -829,9 +866,12 @@ function onMapDown(e) {
   if (mode === "aim") {
     const shape = ($("aimShape") || {}).value;
     if (shape === "cone" || shape === "line") {
-      // press to anchor the origin (on a token if present), drag to aim
+      // Cone/line emanate from an origin toward the aim point. A single click aims
+      // from the selected caster (or a token you pressed) to the clicked cell; drag
+      // re-aims. Only fall back to the pressed cell if there's nothing to anchor on.
+      const sel = find(state.selUid);
       const tok = tokenAt(cell);
-      aimOrigin = tok ? { ...tok.pos } : { ...cell };
+      aimOrigin = (sel && sel.pos) ? { ...sel.pos } : (tok ? { ...tok.pos } : { ...cell });
       aimDragging = true;
     }
     aimPoint = cell; updateAimInfo(); drawMap(); return;
@@ -843,15 +883,18 @@ function onMapDown(e) {
     else { const src = find(targetA); const dst = tok; showTargetInfo(src, dst, cell); targetA = null; }
     drawMap(); return;
   }
-  // move mode: pick up a token
+  // move mode: pick up a token (remember where on the footprint it was grabbed)
   const tok = tokenAt(cell);
-  if (tok) { drag = { uid: tok.uid, from: { ...tok.pos }, to: { ...tok.pos } }; state.selUid = tok.uid; showMoveInfo(tok); renderRoster(); }
+  if (tok) { drag = { uid: tok.uid, from: { ...tok.pos }, to: { ...tok.pos }, off: { x: cell.x - tok.pos.x, y: cell.y - tok.pos.y } }; state.selUid = tok.uid; showMoveInfo(tok); renderRoster(); }
 }
 function onMapMove(e) {
   if (!mapCanvas) return;
   const cell = cellFromEvent(e);
   hover = cell;
-  if (drag && cell) drag.to = cell;
+  if (drag && cell) {
+    const mover = find(drag.uid), s = sizeCells(mover);
+    drag.to = { x: clamp(cell.x - drag.off.x, 0, state.map.w - s), y: clamp(cell.y - drag.off.y, 0, state.map.h - s) };
+  }
   if (mapMode() === "aim" && cell) {
     const shape = ($("aimShape") || {}).value;
     const coneLine = shape === "cone" || shape === "line";
@@ -867,7 +910,7 @@ function onMapUp() {
     const to = drag.to;
     if (c && to) {
       const moved = to.x !== drag.from.x || to.y !== drag.from.y;
-      const blocked = isWall(to.x, to.y) || tokenAt(to);           // tokenAt ignores nobody but c sits at `from`
+      const blocked = !footprintFits(to, c.size, c);               // whole footprint must fit (excl. self)
       if (!moved) {
         // dropped back where it started — no-op
       } else if (blocked) {
@@ -876,7 +919,7 @@ function onMapUp() {
         // pre-combat free placement: destination only needs to be clear
         c.pos = { ...to };
       } else {
-        const cost = pathCostFt(drag.from, to);
+        const cost = pathCostFt(drag.from, to, c);
         const left = movesLeft(c);
         if (cost === Infinity) {
           logMsg(`${c.name} can't reach that cell — walled off.`);
@@ -993,17 +1036,17 @@ function planCasterMove() {
   const max = spell.range;
   const within = cell => (max === 0 ? cellDistance(cell, point) <= 5 : cellDistance(cell, point) <= max);
   if (within(caster.pos)) return null;                    // already in range — no move
-  const costs = movementCosts(caster.pos, (state.map.w + state.map.h) * 2);
+  const costs = movementCosts(caster.pos, BIG_BUDGET(), caster);   // cell -> feet (footprint-aware)
   let best = null;
-  for (const [k, c] of costs) {
+  for (const [k, ft] of costs) {
     const [x, y] = k.split(",").map(Number), cell = { x, y };
     if (!within(cell) || !hasLineOfSight(cell, point)) continue;
     const dToPt = cellDistance(cell, point);
-    if (!best || c < best.steps || (c === best.steps && dToPt < best.dToPt)) best = { to: cell, steps: c, dToPt };
+    if (!best || ft < best.ft || (ft === best.ft && dToPt < best.dToPt)) best = { to: cell, ft, dToPt };
   }
   if (!best) return null;                                 // nowhere reachable gets in range
   const budget = inCombat() ? movesLeft(caster) : (caster.speed || 0);
-  return { from: { ...caster.pos }, to: best.to, cost: best.steps * 5, withinSpeed: best.steps * 5 <= budget, caster };
+  return { from: { ...caster.pos }, to: best.to, cost: best.ft, withinSpeed: best.ft <= budget, caster };
 }
 
 function updateAimInfo() {
@@ -1051,6 +1094,10 @@ function applyAoE() {
   const ri = rangeInfo();
   if (ri && !ri.ok) logMsg(`⚠ ${spell ? spell.name : "Area"} still out of range (${ri.dist}ft > ${ri.max}ft) — DM discretion.`);
   const { hit } = currentArea();   // recompute after any move (cone/line origin may have shifted)
+  if (!hit.length) {
+    logMsg(`⚠ ${spell ? spell.name : "Area"} caught no one — aim the template over the tokens${(shape === "cone" || shape === "line") ? " (select the caster, then click/drag toward the target)" : ""}.`);
+    save(); renderAll(); return;
+  }
   if (spell) {
     if (spell.conc && caster) breakConcentration(caster.uid, true);
     const dc = caster ? spellSaveDc(caster) : 13;
@@ -1097,13 +1144,12 @@ function drawMap() {
   const sel = find(state.selUid);
   if (sel && sel.pos && mapMode() === "move") {
     const reachFt = inCombat() ? movesLeft(sel) : (sel.speed || 0);
-    const reach = Math.floor(reachFt / 5);
-    if (reach > 0) {
-      const costs = movementCosts(sel.pos, reach);
+    if (reachFt > 0) {
+      const costs = movementCosts(sel.pos, reachFt, sel);   // cell -> feet (footprint-aware)
       for (const [k, c] of costs) {
         if (c === 0) continue;
         const [x, y] = k.split(",").map(Number);
-        mapCtx.fillStyle = `rgba(74,128,184,${0.08 + 0.12 * (1 - c / (reach + 1))})`;
+        mapCtx.fillStyle = `rgba(74,128,184,${0.08 + 0.12 * (1 - c / (reachFt + 5))})`;
         mapCtx.fillRect(x * CELL + 1, y * CELL + 1, CELL - 1, CELL - 1);
       }
     }
@@ -1210,8 +1256,8 @@ function drawDragPath(a, b, sel) {
   const ctr = p => ({ x: p.x * CELL + CELL / 2, y: p.y * CELL + CELL / 2 });
   const bc = ctr(b);
   const budget = sel ? (inCombat() ? movesLeft(sel) : (sel.speed || 0)) : Infinity;
-  const path = movementPath(a, b);            // real least-cost route around walls / difficult terrain
-  const cost = path ? (path.length - 1) * 5 : pathCostFt(a, b);  // pathCostFt returns Infinity if unreachable
+  const path = movementPath(a, b, sel);       // real least-cost route around walls / difficult terrain
+  const cost = pathCostFt(a, b, sel);         // accurate 5e feet (Infinity if unreachable)
   const unreachable = !path || cost === Infinity;
   const over = !unreachable && cost > budget;
   const bad = unreachable || over;

@@ -19,9 +19,11 @@ Add `#demo` to the URL to auto-load the sample fight.
 ## Features
 
 - **Battlemap** (canvas, 5-ft grid)
-  - **Move**: drag tokens along a **terrain-aware** least-cost route (Dijkstra) that
-    **bends around walls and through difficult terrain**; the dashed path shows its
-    foot-cost and the movement left after it. During combat each combatant has a
+  - **Move**: drag tokens along a **terrain-aware** least-cost route (Dijkstra) that runs
+    **straight in the open and only bends around walls / difficult terrain**; the dashed
+    path shows its foot-cost and the movement left after it. Distances use the **accurate
+    5e diagonal rule** (diagonals cost 5, 10, 5, 10… ft), applied consistently to movement,
+    measurement, spell ranges, and burst radii. During combat each combatant has a
     **movement budget** (its speed, refreshed at the start of its turn): the blue overlay
     shrinks to the distance it can *still* go this turn, and a drop that overspends the
     budget or can't be reached (walled off) is **refused**. Out of combat, placement is
@@ -32,7 +34,10 @@ Add `#demo` to the URL to auto-load the sample fight.
   - **Target**: attacker → target reports range, **line-of-sight** (Bresenham through
     walls), and hit chance (advantage from conditions).
   - **Aim**: spell/area targeting — see below.
-  - HP rings, active-turn highlight, size-scaled tokens, downed markers.
+  - HP rings, active-turn highlight, downed markers, and **multi-cell tokens for Large+
+    creatures** (Large 2×2, Huge 3×3, Gargantuan 4×4) — selectable anywhere on their
+    footprint; movement, placement and pathing require the whole footprint to fit, so a
+    Large creature can't squeeze through a 1-square gap a Medium one can.
 - **Spell / AoE aiming** — Aim mode draws a live area template that follows the cursor:
   **circle** (burst), **cube**, **cone** (5e 53° spread), and **line**. Pick an SRD
   spell to preset its shape/size, or free-aim any shape. The overlay lists every
@@ -62,8 +67,9 @@ Add `#demo` to the URL to auto-load the sample fight.
   senses, speeds, notes) when adding a combatant, or hit ✎ on any card to edit an existing
   one in place — SRD monsters included.
 - **SRD import** — ~32 monsters with full stat blocks (ability scores, saves, defenses,
-  senses, incl. **legendary actions** and spellcasters) and ~26 spells (range, duration,
-  concentration, save, damage type). Searchable.
+  senses, incl. **legendary actions** and spellcasters) and the **full SRD 5.1 (2014)
+  spell list** — all ~312 spells across every level (range, duration, concentration, save,
+  damage dice & type, area template). Searchable.
 - **Spellcasting** — hit ✨ on any caster to cast: **rolls the target's saving throw** against
   the caster's spell save DC (fail → full effect, success → half damage / no condition),
   honors **damage type** vs resistances/immunities and **condition immunities**, applies
