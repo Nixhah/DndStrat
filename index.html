@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Warcaster — D&D Combat Strategist</title>
+<link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+<header class="app">
+  <div class="crest">⚔️</div>
+  <div>
+    <h1>Warcaster</h1>
+    <div class="sub">D&D 5e battlemap · initiative · concentration &amp; spell tracking</div>
+  </div>
+  <div class="spacer"></div>
+  <button class="btn ghost sm" id="btnSample">Load sample fight</button>
+  <button class="btn ghost sm" id="btnReset">Reset</button>
+</header>
+
+<main>
+  <!-- LEFT COLUMN -->
+  <section class="stack">
+    <!-- Battlemap -->
+    <div class="panel">
+      <div class="hd">
+        <h2>Battlemap</h2>
+        <div class="spacer"></div>
+        <button class="btn sm ghost" id="btnClearWalls">Clear walls &amp; terrain</button>
+      </div>
+      <div class="bd">
+        <div class="maptools">
+          <div class="modes">
+            <label><input type="radio" name="mapmode" value="move" checked><span>✋ Move</span></label>
+            <label><input type="radio" name="mapmode" value="wall"><span>🧱 Walls</span></label>
+            <label><input type="radio" name="mapmode" value="terrain"><span>🌿 Terrain</span></label>
+            <label><input type="radio" name="mapmode" value="measure"><span>📏 Measure</span></label>
+            <label><input type="radio" name="mapmode" value="target"><span>🎯 Target</span></label>
+            <label><input type="radio" name="mapmode" value="aim"><span>✨ Aim</span></label>
+          </div>
+        </div>
+        <div class="maptools" id="aimtools" style="display:none">
+          <div class="field" style="min-width:150px"><label class="lbl">Spell</label>
+            <select id="aimSpell"><option value="">— free aim —</option></select></div>
+          <div class="field" style="width:110px"><label class="lbl">Shape</label>
+            <select id="aimShape"><option value="circle">Circle</option><option value="cone">Cone</option><option value="line">Line</option><option value="cube">Cube</option></select></div>
+          <div class="field" style="width:84px"><label class="lbl">Size ft</label>
+            <input id="aimSize" type="number" value="20" min="5" step="5" /></div>
+          <button class="btn sm gold" id="btnApplyAoe" title="Apply to everyone in the area">Apply</button>
+          <button class="btn sm ghost" id="btnClearAim">Clear</button>
+        </div>
+        <div class="mapwrap"><canvas id="map"></canvas></div>
+        <div id="mapinfo"></div>
+      </div>
+    </div>
+
+    <!-- Battle order -->
+    <div class="panel">
+      <div class="hd">
+        <h2>Battle Order</h2>
+        <div class="spacer"></div>
+        <div class="roundbar">
+          <span class="pill">Round <b id="roundNum">—</b></span>
+          <button class="btn sm" id="btnRoll">🎲 Roll Initiative</button>
+          <button class="btn sm gold" id="btnNext">Next Turn →</button>
+        </div>
+      </div>
+      <div class="bd">
+        <div id="castbar"></div>
+        <div id="roster" class="roster"></div>
+      </div>
+    </div>
+
+    <!-- Log -->
+    <div class="panel">
+      <div class="hd"><h2>Combat Log</h2></div>
+      <div class="bd"><div id="log"></div></div>
+    </div>
+  </section>
+
+  <!-- RIGHT SIDEBAR -->
+  <aside class="side">
+    <div class="panel">
+      <div class="hd"><h2>Add &amp; Import</h2></div>
+      <div class="bd">
+        <div class="tabs">
+          <div class="tab on" data-pane="paneCustom">Custom</div>
+          <div class="tab" data-pane="paneMonsters">Monsters</div>
+          <div class="tab" data-pane="paneSpells">Spells</div>
+        </div>
+
+        <!-- Custom -->
+        <div class="tabpane on" id="paneCustom">
+          <div class="templates" id="templates"></div>
+          <div class="editbanner" id="editBanner" style="display:none">
+            <span>Editing <b id="editName">—</b></span>
+            <div class="spacer"></div>
+            <button class="btn sm ghost" id="btnCancelEdit">Cancel</button>
+          </div>
+          <div class="divider">combatant stat block</div>
+          <div class="stack">
+            <div class="field"><label class="lbl">Name</label><input id="fName" placeholder="e.g. Goblin Archer" /></div>
+            <div class="grid3">
+              <div class="field"><label class="lbl">Side</label><select id="fType"><option value="pc">Party (PC)</option><option value="enemy">Enemy</option></select></div>
+              <div class="field" id="fCountWrap"><label class="lbl">Count</label><input id="fCount" type="number" value="1" min="1" max="12" /></div>
+              <div class="field"><label class="lbl">CR</label><input id="fCr" placeholder="e.g. 1/4" title="Challenge rating (sets default proficiency bonus)" /></div>
+            </div>
+            <div class="grid3">
+              <div class="field"><label class="lbl">Max HP</label><input id="fHp" type="number" value="10" min="1" /></div>
+              <div class="field"><label class="lbl">AC</label><input id="fAc" type="number" value="13" min="1" /></div>
+              <div class="field"><label class="lbl">Init +</label><input id="fInit" type="number" value="2" /></div>
+            </div>
+
+            <details class="section" open>
+              <summary>Ability scores &amp; saves</summary>
+              <div class="field" style="max-width:150px;margin:2px 0 8px">
+                <label class="lbl">Proficiency +</label><input id="fProf" type="number" value="2" min="0" />
+              </div>
+              <div class="abilrow" id="abilRow">
+                <div class="abilcell"><label class="lbl">STR</label><input id="fStr" class="abin" type="number" value="10" data-abmod="mStr" /><span class="abmod" id="mStr">+0</span><label class="savechk"><input type="checkbox" id="sStr"><span>save</span></label></div>
+                <div class="abilcell"><label class="lbl">DEX</label><input id="fDex" class="abin" type="number" value="10" data-abmod="mDex" /><span class="abmod" id="mDex">+0</span><label class="savechk"><input type="checkbox" id="sDex"><span>save</span></label></div>
+                <div class="abilcell"><label class="lbl">CON</label><input id="fCon" class="abin" type="number" value="10" data-abmod="mCon" /><span class="abmod" id="mCon">+0</span><label class="savechk"><input type="checkbox" id="sCon"><span>save</span></label></div>
+                <div class="abilcell"><label class="lbl">INT</label><input id="fInt" class="abin" type="number" value="10" data-abmod="mInt" /><span class="abmod" id="mInt">+0</span><label class="savechk"><input type="checkbox" id="sInt"><span>save</span></label></div>
+                <div class="abilcell"><label class="lbl">WIS</label><input id="fWis" class="abin" type="number" value="10" data-abmod="mWis" /><span class="abmod" id="mWis">+0</span><label class="savechk"><input type="checkbox" id="sWis"><span>save</span></label></div>
+                <div class="abilcell"><label class="lbl">CHA</label><input id="fCha" class="abin" type="number" value="10" data-abmod="mCha" /><span class="abmod" id="mCha">+0</span><label class="savechk"><input type="checkbox" id="sCha"><span>save</span></label></div>
+              </div>
+            </details>
+
+            <details class="section" open>
+              <summary>Attacks</summary>
+              <div class="grid3">
+                <div class="field"><label class="lbl">Atk /turn</label><input id="fAtk" type="number" value="1" min="0" /></div>
+                <div class="field"><label class="lbl">Dmg / dice</label><input id="fDmg" type="text" value="5" title="A number (average) or dice notation, e.g. 2d6+3" /></div>
+                <div class="field"><label class="lbl">To-hit +</label><input id="fToHit" type="number" value="4" /></div>
+              </div>
+              <div class="grid3">
+                <div class="field"><label class="lbl">Legend/rd</label><input id="fLegend" type="number" value="0" min="0" title="Legendary actions per round" /></div>
+                <div class="field"><label class="lbl">Spell DC</label><input id="fSpellDc" type="number" min="1" placeholder="auto" title="Spell save DC (blank = 8 + prof + best mental mod)" /></div>
+                <div class="field"><label class="lbl">Caster</label><label class="togline"><input type="checkbox" id="fCaster"><span>can cast spells</span></label></div>
+              </div>
+            </details>
+
+            <details class="section">
+              <summary>Movement &amp; senses</summary>
+              <div class="grid3">
+                <div class="field"><label class="lbl">Size</label><select id="fSize"><option value="1">Med/Sm</option><option value="2">Large</option><option value="3">Huge</option><option value="4">Garg.</option></select></div>
+                <div class="field"><label class="lbl">Walk ft</label><input id="fSpeed" type="number" value="30" min="0" step="5" /></div>
+                <div class="field"><label class="lbl">Fly ft</label><input id="fFly" type="number" value="0" min="0" step="5" /></div>
+              </div>
+              <div class="grid3">
+                <div class="field"><label class="lbl">Swim ft</label><input id="fSwim" type="number" value="0" min="0" step="5" /></div>
+                <div class="field"><label class="lbl">Climb ft</label><input id="fClimb" type="number" value="0" min="0" step="5" /></div>
+                <div class="field"><label class="lbl">Burrow ft</label><input id="fBurrow" type="number" value="0" min="0" step="5" /></div>
+              </div>
+              <div class="grid2">
+                <div class="field"><label class="lbl">Darkvision ft</label><input id="fDark" type="number" value="0" min="0" step="5" /></div>
+                <div class="field"><label class="lbl">Blindsight ft</label><input id="fBlind" type="number" value="0" min="0" step="5" /></div>
+              </div>
+              <div class="grid2">
+                <div class="field"><label class="lbl">Tremorsense ft</label><input id="fTremor" type="number" value="0" min="0" step="5" /></div>
+                <div class="field"><label class="lbl">Truesight ft</label><input id="fTrue" type="number" value="0" min="0" step="5" /></div>
+              </div>
+            </details>
+
+            <details class="section">
+              <summary>Defenses</summary>
+              <label class="lbl">Damage resistances</label>
+              <div class="chipset" id="fResist" data-group="resist"></div>
+              <label class="lbl">Damage immunities</label>
+              <div class="chipset" id="fImmune" data-group="immune"></div>
+              <label class="lbl">Damage vulnerabilities</label>
+              <div class="chipset" id="fVuln" data-group="vuln"></div>
+              <label class="lbl">Condition immunities</label>
+              <div class="chipset" id="fCondImm" data-group="condImm"></div>
+            </details>
+
+            <details class="section">
+              <summary>Notes</summary>
+              <textarea id="fNotes" rows="2" placeholder="Traits, tactics, reminders…"></textarea>
+            </details>
+
+            <button class="btn gold" id="btnAdd">＋ Add to Encounter</button>
+          </div>
+        </div>
+
+        <!-- Monsters -->
+        <div class="tabpane" id="paneMonsters">
+          <div class="grid2">
+            <div class="field"><label class="lbl">Search SRD monster</label><input id="monSearch" placeholder="goblin, undead, dragon…" /></div>
+            <div class="field"><label class="lbl">Count</label><input id="monCount" type="number" value="1" min="1" max="12" /></div>
+          </div>
+          <div class="srdlist" id="monsterList"></div>
+        </div>
+
+        <!-- Spells -->
+        <div class="tabpane" id="paneSpells">
+          <div class="field"><label class="lbl">Search SRD spell</label><input id="spellSearch" placeholder="fireball, evocation…" /></div>
+          <p class="tiny" style="margin:8px 0 0">Reference list. To cast, hit ✨ on any caster's card in Battle Order.</p>
+          <div class="srdlist" id="spellList"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="hd"><h2>Encounter Analysis</h2></div>
+      <div class="bd" id="analysis"></div>
+    </div>
+
+    <div class="panel">
+      <div class="hd"><h2>Tactical Advisor</h2></div>
+      <div class="bd" id="advice"></div>
+    </div>
+  </aside>
+</main>
+
+<script src="js/srd.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
